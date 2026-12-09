@@ -1,0 +1,15 @@
+hw11-cicd 交付包内容
+====================
+
+.github/workflows/ci-cd.yml   产出物① CI/CD 流水线（已实际跑通）
+app.py / test_app.py          Flask 应用 + 4 个单元测试
+Dockerfile / requirements.txt / .dockerignore   容器化文件
+README.md                     总说明（产出物对照表 + 运行记录）
+FAILURE_LOG.md                产出物③ 失败修复记录（运行#1 真实失败）
+DEPLOY_STRATEGIES.md          产出物④ 蓝绿 vs 金丝雀 + 金丝雀配置示例
+SETUP.md                      详细配置步骤（Secrets/本地验证）
+screenshots/                  产出物② 五张截图（含说明.md 清单）
+scripts/secrets_setup.py      配 Secrets 的辅助脚本（值走环境变量）
+
+仓库：https://github.com/Worth-g/flask-cicd-demo（commit 929823f）
+镜像：https://hub.docker.com/r/00081000/flask-cicd-demo
