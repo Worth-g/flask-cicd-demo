@@ -1,0 +1,111 @@
+# AI 生成的 CI/CD 流水线（无云服务器版）
+# 流程：push 到 main -> 装依赖 -> 跑测试 -> 构建镜像 -> 推 DockerHub -> 部署验证
+# 说明：没有云服务器时，"部署"在 GitHub 提供的 runner（一台临时 Ubuntu 服务器）上执行，
+#       拉起容器 + 健康检查，验证镜像可正常部署运行。
+name: CI/CD Pipeline
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:   # 手动触发按钮，方便调试
+
+env:
+  IMAGE_NAME: ${{ secrets.DOCKERHUB_USERNAME }}/flask-cicd-demo
+
+jobs:
+  # ---------- 阶段 1&2：装依赖 + 单元测试 ----------
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - name: 拉代码
+        uses: actions/checkout@v4
+
+      - name: 装 Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+
+      - name: 安装依赖
+        run: pip install -r requirements.txt
+
+      - name: 运行单元测试
+        run: pytest -v
+
+  # ---------- 阶段 3&4：构建镜像 + 推送 DockerHub ----------
+  build-push:
+    needs: test          # 测试过了才构建
+    runs-on: ubuntu-latest
+    steps:
+      - name: 拉代码
+        uses: actions/checkout@v4
+
+      - name: 登录 DockerHub
+        uses: docker/login-action@v3
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      - name: 构建并推送镜像
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          push: true
+          # 两个 tag：latest 永远指向最新；build 号方便回滚定位
+          tags: |
+            ${{ env.IMAGE_NAME }}:latest
+            ${{ env.IMAGE_NAME }}:${{ github.run_number }}
+
+      - name: 输出镜像地址
+        run: echo "已推送 ${{ env.IMAGE_NAME }}:${{ github.run_number }}"
+
+  # ---------- 阶段 5：部署验证（在 runner 上拉起容器跑健康检查） ----------
+  deploy-verify:
+    needs: build-push    # 镜像推上去了才部署
+    runs-on: ubuntu-latest
+    steps:
+      - name: 登录 DockerHub
+        uses: docker/login-action@v3
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      - name: 拉取最新镜像并启动容器
+        run: |
+          docker pull ${{ env.IMAGE_NAME }}:latest
+          docker run -d --name flask-app -p 5000:5000 ${{ env.IMAGE_NAME }}:latest
+
+      - name: 部署验证 - 健康检查
+        run: |
+          for i in $(seq 1 10); do
+            code=$(curl -s -o /dev/null -w "%{http_code}" http://localhost:5000/health || true)
+            echo "第 $i 次探测: HTTP $code"
+            [ "$code" = "200" ] && echo "部署验证通过" && exit 0
+            sleep 3
+          done
+          echo "健康检查失败" && exit 1
+
+      - name: 输出运行状态（截图素材）
+        run: docker ps && curl -s http://localhost:5000/health
+
+# ============================================================
+# 备用：以后有云服务器时，把上面 deploy-verify 整个 job 替换成下面这段
+# ============================================================
+# deploy:
+#   needs: build-push
+#   runs-on: ubuntu-latest
+#   steps:
+#     - name: SSH 到服务器拉起新容器
+#       uses: appleboy/ssh-action@v1.0.3
+#       with:
+#         host: ${{ secrets.SERVER_HOST }}
+#         username: ${{ secrets.SERVER_USER }}
+#         key: ${{ secrets.SERVER_SSH_KEY }}
+#         script: |
+#           echo "${{ secrets.DOCKERHUB_TOKEN }}" | docker login -u "${{ secrets.DOCKERHUB_USERNAME }}" --password-stdin
+#           docker pull ${{ secrets.DOCKERHUB_USERNAME }}/flask-cicd-demo:latest
+#           docker stop flask-app || true
+#           docker rm flask-app || true
+#           docker run -d --name flask-app -p 5000:5000 --restart unless-stopped \
+#             ${{ secrets.DOCKERHUB_USERNAME }}/flask-cicd-demo:latest
+#           docker image prune -f
